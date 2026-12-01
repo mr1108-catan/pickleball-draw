@@ -571,24 +571,70 @@ function saveUi() { lsSet("pb-ui", { tab: ui.tab, who: ui.who, autoSpeak: ui.aut
 /* 読み上げ。ブラウザ内蔵の音声合成を使い、ボタンを押したときだけ話す */
 const canSpeak = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
 const spokenName = id => { const p = state.players.find(x => x.id === id); return p && clip(p.name) ? `${clip(p.name)}さん` : `${noOf(id)}番`; };
-function roundSpeech(i) {
+// 読み上げる文を区切りごとに並べる。pause はその区切りの後に置く間(ミリ秒)
+function roundSegments(i) {
   const r = state.schedule[i];
-  if (!r) return "";
-  const parts = [`第${i + 1}回。`];
-  r.matches.forEach((m, c) => parts.push(`${courtName(c)}、${m.a.map(spokenName).join("、")} 対 ${m.b.map(spokenName).join("、")}。`));
-  if (r.rest.length) parts.push(`休みは、${restInOrder(r).map(spokenName).join("、")}です。`);
-  return parts.join("");
+  if (!r) return [];
+  const matches = () => r.matches.flatMap((m, c) => [
+    { text: `${courtName(c)}、${m.a.map(spokenName).join("、")} 対`, pause: 700 },
+    { text: `${m.b.map(spokenName).join("、")}。`, pause: 400 },
+  ]);
+  return [
+    { text: `第${i + 1}回。`, pause: 300 },
+    ...matches(),
+    ...(r.rest.length ? [{ text: `休みは、${restInOrder(r).map(spokenName).join("、")}です。`, pause: 600 }] : []),
+    { text: "もう一度繰り返します。", pause: 300 },
+    ...matches(),
+  ];
+}
+let audioCtx = null, speakToken = 0;
+// 「ピンポーン」と2音のチャイムを鳴らす
+function playChime() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return 0;
+  try {
+    audioCtx = audioCtx || new AC();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    const t0 = audioCtx.currentTime + 0.05;
+    [[659.3, 0], [523.3, 0.55]].forEach(([freq, at]) => {
+      const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t0 + at);
+      gain.gain.exponentialRampToValueAtTime(0.35, t0 + at + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + at + 1.1);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t0 + at);
+      osc.stop(t0 + at + 1.2);
+    });
+    return 1500;
+  } catch { return 0; }
 }
 function speakRound(i) {
   if (!canSpeak) return;
-  const synth = window.speechSynthesis;
+  const synth = window.speechSynthesis, token = ++speakToken, segs = roundSegments(i);
   synth.cancel();
-  const say = new SpeechSynthesisUtterance(roundSpeech(i));
-  say.lang = "ja-JP";
-  say.rate = ui.rate;
+  // iPhoneはボタンを押した瞬間に一度話させないと、あとから話せないので無音で一度呼ぶ
+  const unlock = new SpeechSynthesisUtterance("。");
+  unlock.volume = 0;
+  synth.speak(unlock);
   const voice = synth.getVoices().find(v => /^ja/i.test(v.lang));
-  if (voice) say.voice = voice;
-  synth.speak(say);
+  let idx = 0;
+  const next = () => {
+    if (token !== speakToken || idx >= segs.length) return;
+    const seg = segs[idx++], say = new SpeechSynthesisUtterance(seg.text);
+    say.lang = "ja-JP";
+    say.rate = ui.rate;
+    if (voice) say.voice = voice;
+    // 終わりの知らせが来ない端末もあるので、文の長さから見積もった時間でも次へ進める
+    let done = false;
+    const go = () => { if (done) return; done = true; setTimeout(next, seg.pause); };
+    say.onend = go;
+    say.onerror = go;
+    setTimeout(go, (seg.text.length * 220) / ui.rate + 1500);
+    synth.speak(say);
+  };
+  setTimeout(next, playChime());
 }
 function voiceControls(withSettings) {
   if (!canSpeak) return "";
