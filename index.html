@@ -225,6 +225,10 @@ mark { background: var(--ball); color: var(--on-ball); border-radius: 3px; paddi
 .side.solo::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 2px solid var(--court-line); opacity: .35; }
 .side.solo .svc { position: relative; z-index: 1; }
 .side.win .svc { font-weight: 700; color: var(--ball); }
+.side.tappable { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.side.tappable:active { background: rgba(255, 255, 255, .12); }
+.side.win { box-shadow: inset 0 0 0 3px var(--ball); }
+.side.win::before { content: "勝ち"; position: absolute; top: 3px; left: 50%; transform: translateX(-50%); z-index: 2; padding: 0 6px; border-radius: 3px; background: var(--ball); color: var(--on-ball); font-size: 11px; font-weight: 700; line-height: 1.5; }
 .kit { background: var(--kitchen); display: flex; align-items: center; justify-content: center; min-width: 0; padding: 2px; }
 .kit.l { border-left: 2px solid var(--court-line); border-right: 2px dashed var(--court-line); }
 .kit.r { border-right: 2px solid var(--court-line); }
@@ -558,8 +562,11 @@ const noOf = id => +id.slice(1);
 const MAX_NAME = 6;
 const clip = s => [...s.trim()].slice(0, MAX_NAME).join("");
 const nameOf = id => { const p = state.players.find(x => x.id === id); return (p && clip(p.name)) || String(noOf(id)); };
-const hasScores = () => state.schedule.some(r => r.matches.some(m => m.sa != null || m.sb != null));
-const scored = m => m.sa != null && m.sb != null;
+const hasScores = () => state.schedule.some(r => r.matches.some(m => m.sa != null || m.sb != null || m.win));
+// 結果はスコアか、コートで勝ったチームをタップした記録(win: "a" / "b")のどちらか
+const hasPoints = m => m.sa != null && m.sb != null;
+const scored = m => hasPoints(m) || !!m.win;
+const winnerOf = m => hasPoints(m) ? (m.sa > m.sb ? "a" : m.sb > m.sa ? "b" : "draw") : m.win || null;
 const roundDone = r => r.matches.length > 0 && r.matches.every(scored);
 const inSchedule = id => state.schedule.some(r => r.rest.includes(id) || r.matches.some(m => m.a.includes(id) || m.b.includes(id)));
 const teamText = t => t.map(nameOf).join("・");
@@ -691,14 +698,16 @@ function overlayScores() {
   state.schedule.forEach((r, i) => r.matches.forEach((m, c) => {
     const id = scoreId(r, i, c), d = scoreMap.get(id);
     if (!d || scorePending.has(id)) return;
-    if (m.sa !== (d.sa ?? null) || m.sb !== (d.sb ?? null)) { m.sa = d.sa ?? null; m.sb = d.sb ?? null; changed = true; }
+    if (m.sa !== (d.sa ?? null) || m.sb !== (d.sb ?? null) || (m.win || null) !== (d.win || null)) {
+      m.sa = d.sa ?? null; m.sb = d.sb ?? null; m.win = d.win === "a" || d.win === "b" ? d.win : null; changed = true;
+    }
   }));
   return changed;
 }
 function saveScore(i, c) {
   if (!scoresRef) { touch(); return; }
   const r = state.schedule[i], m = r.matches[c];
-  scorePending.set(scoreId(r, i, c), { sa: m.sa, sb: m.sb });
+  scorePending.set(scoreId(r, i, c), { sa: m.sa, sb: m.sb, win: m.win || null });
   setStatus("保存中…");
   clearTimeout(scoreTimer);
   scoreTimer = setTimeout(flushScores, 600);
@@ -823,7 +832,7 @@ function packState() {
   return {
     v: 1, t: Date.now(), f: state.format, c: state.cur,
     p: state.players.filter(p => used.has(p.id)).map(p => [noOf(p.id), p.name || "", p.gender || "", p.level || 0]),
-    s: state.schedule.map(r => [r.matches.map(m => [m.a.map(noOf), m.b.map(noOf), m.sa, m.sb]), r.rest.map(noOf)]),
+    s: state.schedule.map(r => [r.matches.map(m => [m.a.map(noOf), m.b.map(noOf), m.sa, m.sb, m.win || null]), r.rest.map(noOf)]),
   };
 }
 // リンクの中身は誰でも書き換えられるので、形と範囲を確かめてから使う
@@ -846,7 +855,7 @@ function unpackState(d) {
     return {
       matches: r[0].map(m => {
         if (!Array.isArray(m) || !score(m[2]) || !score(m[3])) throw new Error("match");
-        return { a: ids(m[0]), b: ids(m[1]), sa: m[2], sb: m[3] };
+        return { a: ids(m[0]), b: ids(m[1]), sa: m[2], sb: m[3], win: m[4] === "a" || m[4] === "b" ? m[4] : null };
       }),
       rest: ids(r[1]),
     };
@@ -975,7 +984,7 @@ function copyText() {
   return state.schedule.map((r, i) => {
     const lines = [`第${i + 1}回`];
     r.matches.forEach((m, c) => {
-      const sc = m.sa != null && m.sb != null ? ` (${m.sa}-${m.sb})` : "";
+      const sc = hasPoints(m) ? ` (${m.sa}-${m.sb})` : m.win ? ` (勝ち: ${teamText(m.win === "a" ? m.a : m.b)})` : "";
       lines.push(`${courtName(c)}: ${teamText(m.a)} vs ${teamText(m.b)}${sc}`);
     });
     if (r.rest.length) lines.push(`休み: ${restInOrder(r).map(nameOf).join("、")}`);
@@ -989,13 +998,16 @@ function standings() {
   for (const r of state.schedule) {
     r.rest.forEach(id => { const x = rows.get(id); if (x) x.rest++; });
     for (const m of r.matches) {
-      [[m.a, m.sa, m.sb], [m.b, m.sb, m.sa]].forEach(([team, own, other]) => team.forEach(id => {
+      const w = winnerOf(m);
+      [[m.a, m.sa, m.sb, "a"], [m.b, m.sb, m.sa, "b"]].forEach(([team, own, other, side]) => team.forEach(id => {
         const x = rows.get(id);
         if (!x) return;
         x.planned++;
-        if (!scored(m)) return;
-        x.g++; x.pf += own; x.diff += own - other;
-        if (own > other) x.w++; else if (own < other) x.l++; else x.d++;
+        if (!w) return;
+        x.g++;
+        // 勝ちだけを記録した試合は、得失点には入れない
+        if (hasPoints(m)) { x.pf += own; x.diff += own - other; }
+        if (w === "draw") x.d++; else if (w === side) x.w++; else x.l++;
       }));
     }
   }
@@ -1142,10 +1154,10 @@ function teamCell(team, win) {
   return `<span class="t${win ? " w" : ""}${team.every(isNumberOnly) ? " row" : ""}">${team.map(highlight).join("")}</span>`;
 }
 function matchCell(m) {
-  const d = scored(m), compact = m.a.concat(m.b).every(isNumberOnly);
+  const pts = hasPoints(m), w = winnerOf(m), compact = m.a.concat(m.b).every(isNumberOnly);
   const score = `${m.sa}–${m.sb}`;
-  const mid = d && !compact ? `<span class="mid done">${score}</span>` : '<span class="mid">vs</span>';
-  return `<div class="m${compact ? " compact" : ""}">${teamCell(m.a, d && m.sa > m.sb)}${mid}${teamCell(m.b, d && m.sb > m.sa)}${d && compact ? `<span class="score">${score}</span>` : ""}</div>`;
+  const mid = pts && !compact ? `<span class="mid done">${score}</span>` : '<span class="mid">vs</span>';
+  return `<div class="m${compact ? " compact" : ""}">${teamCell(m.a, w === "a")}${mid}${teamCell(m.b, w === "b")}${pts && compact ? `<span class="score">${score}</span>` : ""}</div>`;
 }
 function legend() {
   return state.players.some(p => p.gender) ? '<span class="legend"><span class="g-m">男性</span><span class="g-f">女性</span></span>' : "";
@@ -1189,8 +1201,10 @@ function renderDraw() {
       </tr>${r.rest.length ? `<tr><td class="rest${i < reached ? " done" : ""}" colspan="${courts}"><span class="restlabel">休み</span>${restInOrder(r).map(highlight).join("")}</td></tr>` : ""}`).join("")}</tbody>
     </table></div>`;
 }
-function sideHtml(team, win) {
-  return `<div class="side${team.length === 1 ? " solo" : ""}${win ? " win" : ""}">${team.map(id => `<div class="svc"><span class="p${genderClass(id)}">${esc(nameOf(id))}</span></div>`).join("")}</div>`;
+// チームの面を押すと、そのチームの勝ちとして記録できる
+function sideHtml(team, win, side, locked) {
+  const tap = locked ? "" : ` role="button" tabindex="0" data-winside="${side}" aria-pressed="${win}" aria-label="${esc(teamText(team))}の勝ちにする"`;
+  return `<div class="side${team.length === 1 ? " solo" : ""}${win ? " win" : ""}${locked ? "" : " tappable"}"${tap}>${team.map(id => `<div class="svc"><span class="p${genderClass(id)}">${esc(nameOf(id))}</span></div>`).join("")}</div>`;
 }
 function roundPicker() {
   const i = state.cur, last = state.schedule.length - 1;
@@ -1205,12 +1219,13 @@ function renderCourt() {
     <div class="courts">${r.matches.map((m, c) => `<article class="court" data-m="${c}">
       <header><h3>第${i + 1}回 ${courtName(c)}</h3></header>
       <div class="surround"><div class="play">
-        ${sideHtml(m.a, scored(m) && m.sa > m.sb)}
+        ${sideHtml(m.a, winnerOf(m) === "a", "a", !!lock)}
         <div class="kit l"><input id="s-${i}-${c}-a" data-score="sa" type="number" inputmode="numeric" min="0" max="99" value="${m.sa ?? ""}"${lock} aria-label="${courtName(c)} ${esc(teamText(m.a))}の得点"></div>
         <div class="kit r"><input id="s-${i}-${c}-b" data-score="sb" type="number" inputmode="numeric" min="0" max="99" value="${m.sb ?? ""}"${lock} aria-label="${courtName(c)} ${esc(teamText(m.b))}の得点"></div>
-        ${sideHtml(m.b, scored(m) && m.sb > m.sa)}
+        ${sideHtml(m.b, winnerOf(m) === "b", "b", !!lock)}
       </div></div>
     </article>`).join("")}</div>
+    ${lock ? "" : '<p class="foot">点数を入れなくても、勝ったチームの面を押すと勝ちとして記録できます。もう一度押すと取り消せます。</p>'}
     ${r.rest.length ? `<div class="restband"><span class="label">休み</span>${restInOrder(r).map(highlight).join("")}</div>` : ""}`;
 }
 function renderRank() {
@@ -1228,8 +1243,27 @@ function renderRank() {
 }
 
 /* イベント */
+function tapWinner(el) {
+  const card = el.closest(".court"), c = +card.dataset.m, m = state.schedule[state.cur].matches[c], side = el.dataset.winside;
+  if (winnerOf(m) === side) { m.win = null; if (hasPoints(m)) { m.sa = null; m.sb = null; } }
+  else {
+    m.win = side;
+    // 点数と逆のチームを選んだら、点数は消して勝ちの記録を優先する
+    if (hasPoints(m)) { m.sa = null; m.sb = null; }
+  }
+  const y = window.scrollY;
+  renderPanel();
+  window.scrollTo(0, y);
+  saveScore(state.cur, c);
+}
+document.addEventListener("keydown", e => {
+  const el = e.target.closest && e.target.closest("[data-winside]");
+  if (el && state && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); tapWinner(el); }
+});
 document.addEventListener("click", e => {
   if (e.target.closest('[data-act="local"]')) { useOwnCopy(); return; }
+  const winEl = e.target.closest("[data-winside]");
+  if (winEl && state) { tapWinner(winEl); return; }
   if (!state) return;
   const b = e.target.closest("button");
   if (!b) return;
@@ -1317,9 +1351,11 @@ document.addEventListener("input", e => {
     const m = state.schedule[state.cur].matches[+t.closest(".court").dataset.m];
     const n = parseInt(t.value, 10);
     m[d.score] = Number.isNaN(n) ? null : Math.max(0, Math.min(99, n));
+    // 点数が両方そろったら、タップでの勝ち記録より点数を優先する
+    if (hasPoints(m)) m.win = null;
     const card = t.closest(".court"), sides = card.querySelectorAll(".side");
-    sides[0].classList.toggle("win", scored(m) && m.sa > m.sb);
-    sides[1].classList.toggle("win", scored(m) && m.sb > m.sa);
+    sides[0].classList.toggle("win", winnerOf(m) === "a");
+    sides[1].classList.toggle("win", winnerOf(m) === "b");
     const opt = $("roundsel").options[state.cur];
     opt.textContent = `第${state.cur + 1}回 / ${state.schedule.length}${roundDone(state.schedule[state.cur]) ? " 済" : ""}`;
     saveScore(state.cur, +card.dataset.m);
