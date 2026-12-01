@@ -209,6 +209,7 @@ mark { background: var(--ball); color: var(--on-ball); border-radius: 3px; paddi
 .rounds button { width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); font-size: 18px; }
 .rounds button:disabled { opacity: .4; cursor: default; }
 .rounds select { width: auto; min-width: 130px; height: 44px; font-weight: 700; }
+.rounds .ghost { width: auto; border-radius: 22px; padding: 0 14px; font-size: 14px; font-weight: 700; }
 .rounds .plus { width: auto; border-radius: 22px; padding: 0 14px; font-size: 14px; font-weight: 500; }
 
 /* コート図 */
@@ -534,7 +535,7 @@ const lsGet = k => { try { return JSON.parse(localStorage.getItem(k)); } catch {
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 
 let state = null;
-const ui = Object.assign({ tab: "draw", who: "" }, lsGet("pb-ui") || {});
+const ui = Object.assign({ tab: "draw", who: "", autoSpeak: false, rate: 1 }, lsGet("pb-ui") || {});
 ui.confirm = null;
 const MAX_ROUNDS = 100;
 const LEVEL_NOTES = ["今回が初めて", "10回未満程度", "セルフジャッジができる", "ゲームのセオリーがわかる", "コーチ級"];
@@ -565,7 +566,36 @@ const teamText = t => t.map(nameOf).join("・");
 
 function setStatus(t) { $("status").textContent = t; }
 function flash(t) { $("flash").textContent = t || ""; }
-function saveUi() { lsSet("pb-ui", { tab: ui.tab, who: ui.who }); }
+function saveUi() { lsSet("pb-ui", { tab: ui.tab, who: ui.who, autoSpeak: ui.autoSpeak, rate: ui.rate }); }
+
+/* 読み上げ。ブラウザ内蔵の音声合成を使い、ボタンを押したときだけ話す */
+const canSpeak = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
+const spokenName = id => { const p = state.players.find(x => x.id === id); return p && clip(p.name) ? `${clip(p.name)}さん` : `${noOf(id)}番`; };
+function roundSpeech(i) {
+  const r = state.schedule[i];
+  if (!r) return "";
+  const parts = [`第${i + 1}回。`];
+  r.matches.forEach((m, c) => parts.push(`${courtName(c)}、${m.a.map(spokenName).join("、")} 対 ${m.b.map(spokenName).join("、")}。`));
+  if (r.rest.length) parts.push(`休みは、${restInOrder(r).map(spokenName).join("、")}です。`);
+  return parts.join("");
+}
+function speakRound(i) {
+  if (!canSpeak) return;
+  const synth = window.speechSynthesis;
+  synth.cancel();
+  const say = new SpeechSynthesisUtterance(roundSpeech(i));
+  say.lang = "ja-JP";
+  say.rate = ui.rate;
+  const voice = synth.getVoices().find(v => /^ja/i.test(v.lang));
+  if (voice) say.voice = voice;
+  synth.speak(say);
+}
+function voiceControls(withSettings) {
+  if (!canSpeak) return "";
+  return `<button type="button" class="ghost" data-act="speak">読み上げ</button>${withSettings ? `
+    <button type="button" class="ghost" data-act="autospeak" aria-pressed="${!!ui.autoSpeak}">次の試合で自動読み上げ</button>
+    <select id="voiceRate" aria-label="読み上げの速さ"><option value="1"${ui.rate === 1 ? " selected" : ""}>ふつう</option><option value="0.8"${ui.rate === 0.8 ? " selected" : ""}>ゆっくり</option></select>` : ""}`;
+}
 
 /* 保存 */
 function touch() {
@@ -1099,6 +1129,7 @@ function renderDraw() {
     </div>
     <div class="tools">
       <select id="who" aria-label="探す人を選ぶ"><option value="">自分の試合を探す</option>${state.players.map(p => `<option value="${esc(p.id)}"${ui.who === p.id ? " selected" : ""}>${esc(nameOf(p.id))}</option>`).join("")}</select>
+      ${voiceControls(true)}
       ${inClaude ? "" : '<button type="button" class="ghost" data-act="link">共有リンクを作る</button>'}
       <button type="button" class="ghost" data-act="copy">テキストをコピー</button>
       <button type="button" class="ghost" data-act="addround">試合を追加</button>
@@ -1124,7 +1155,7 @@ function roundPicker() {
 function renderCourt() {
   const i = state.cur, r = state.schedule[i], lock = ui.preview || scoreLocked ? " disabled" : "";
   $("panel").innerHTML = `
-    <div class="rounds" id="rounds">${roundPicker()}<button type="button" class="plus" data-act="addround">試合を追加</button>${legend()}</div>
+    <div class="rounds" id="rounds">${roundPicker()}<button type="button" class="plus" data-act="addround">試合を追加</button>${voiceControls(false)}${legend()}</div>
     <div class="courts">${r.matches.map((m, c) => `<article class="court" data-m="${c}">
       <header><h3>第${i + 1}回 ${courtName(c)}</h3></header>
       <div class="surround"><div class="play">
@@ -1164,6 +1195,7 @@ document.addEventListener("click", e => {
   }
   if (d.open != null) { state.cur = +d.open; ui.tab = "court"; saveUi(); touch(); renderTabs(); renderPanel(); renderSide(); return; }
   if (d.cur != null) {
+    if (ui.autoSpeak && +d.cur > state.cur) speakRound(+d.cur);
     // 回を進めても画面の位置は動かさない
     const y = window.scrollY;
     state.cur = +d.cur; ui.confirm = null; touch(); renderPanel(); renderSide();
@@ -1190,6 +1222,8 @@ document.addEventListener("click", e => {
   if (act === "add") { addPlayers($("newname").value); $("newname").focus(); }
   if (act === "all") { if (hasScores()) { ui.confirm = "all"; renderSide(); } else generateAll(); }
   if (act === "all-go") generateAll();
+  if (act === "speak") speakRound(state.cur);
+  if (act === "autospeak") { ui.autoSpeak = !ui.autoSpeak; saveUi(); b.setAttribute("aria-pressed", String(ui.autoSpeak)); }
   if (act === "link") shareLink();
   if (act === "link-save") { ui.confirm = "linksave"; renderShare(); }
   if (act === "link-save-go") {
@@ -1266,6 +1300,7 @@ document.addEventListener("change", e => {
     if (p) { p.active = t.checked; touch(); renderSide(); }
   }
   if (t.id === "who") { ui.who = t.value; saveUi(); renderPanel(); }
+  if (t.id === "voiceRate") { ui.rate = +t.value; saveUi(); }
 });
 document.addEventListener("keydown", e => {
   if (e.target.id === "newname" && e.key === "Enter" && !e.shiftKey) {
