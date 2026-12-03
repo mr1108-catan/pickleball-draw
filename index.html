@@ -573,7 +573,7 @@ const teamText = t => t.map(nameOf).join("・");
 
 function setStatus(t) { $("status").textContent = t; }
 function flash(t) { $("flash").textContent = t || ""; }
-function saveUi() { lsSet("pb-ui", { tab: ui.tab, who: ui.who, autoSpeak: ui.autoSpeak, rate: ui.rate }); }
+function saveUi() { lsSet("pb-ui", { tab: ui.tab, who: ui.who, autoSpeak: ui.autoSpeak, rate: ui.rate, voiceDirect: !!ui.voiceDirect }); }
 
 /* 読み上げ。ブラウザ内蔵の音声合成を使い、ボタンを押したときだけ話す */
 const canSpeak = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
@@ -620,19 +620,17 @@ function playChime() {
 function speakRound(i) {
   if (!canSpeak) return;
   const synth = window.speechSynthesis, token = ++speakToken, segs = roundSegments(i);
-  synth.cancel();
-  // iPhoneはボタンを押した瞬間に一度話させないと、あとから話せないので無音で一度呼ぶ
-  const unlock = new SpeechSynthesisUtterance("。");
-  unlock.volume = 0;
-  synth.speak(unlock);
+  // 話していないときに cancel を呼ぶと、直後の読み上げを捨てるスマホがある
+  if (synth.speaking || synth.pending) synth.cancel();
   const voice = synth.getVoices().find(v => /^ja/i.test(v.lang));
-  let idx = 0;
+  let idx = 0, started = false;
   const next = () => {
     if (token !== speakToken || idx >= segs.length) return;
     const seg = segs[idx++], say = new SpeechSynthesisUtterance(seg.text);
     say.lang = "ja-JP";
     say.rate = ui.rate;
     if (voice) say.voice = voice;
+    say.onstart = () => { started = true; };
     // 終わりの知らせが来ない端末もあるので、文の長さから見積もった時間でも次へ進める
     let done = false;
     const go = () => { if (done) return; done = true; setTimeout(next, seg.pause); };
@@ -641,13 +639,36 @@ function speakRound(i) {
     setTimeout(go, (seg.text.length * 220) / ui.rate + 1500);
     synth.speak(say);
   };
-  setTimeout(next, playChime());
+  // チャイムのあとでは話せない端末と分かっていれば、チャイムなしですぐ読み上げる
+  if (ui.voiceDirect) { next(); return; }
+  // iPhoneはボタンを押した瞬間に一度話させないと、あとから話せない
+  synth.speak(new SpeechSynthesisUtterance(""));
+  const wait = playChime();
+  setTimeout(() => {
+    const begin = () => {
+      next();
+      setTimeout(() => {
+        if (token !== speakToken || started || synth.speaking) return;
+        // 読み上げが始まらなかった。次からはチャイムなしで、押した瞬間に読み上げる
+        ui.voiceDirect = true;
+        saveUi();
+        speakToken++;
+        synth.cancel();
+        flash("この端末ではチャイムのあとに読み上げられませんでした。次からはチャイムなしで読み上げます。もう一度「読み上げ」を押してください。");
+        renderPanel();
+      }, 3000);
+    };
+    // チャイムの音声出力が残っていると、読み上げが無音になるiPhoneがあるので止めてから話す
+    if (audioCtx && audioCtx.state === "running" && audioCtx.suspend) audioCtx.suspend().then(begin, begin);
+    else begin();
+  }, wait);
 }
 function voiceControls(withSettings) {
   if (!canSpeak) return "";
   return `<button type="button" class="ghost" data-act="speak">読み上げ</button>${withSettings ? `
     <button type="button" class="ghost" data-act="autospeak" aria-pressed="${!!ui.autoSpeak}">次の試合で自動読み上げ</button>
-    <select id="voiceRate" aria-label="読み上げの速さ"><option value="1"${ui.rate === 1 ? " selected" : ""}>ふつう</option><option value="0.8"${ui.rate === 0.8 ? " selected" : ""}>ゆっくり</option></select>` : ""}`;
+    <select id="voiceRate" aria-label="読み上げの速さ"><option value="1"${ui.rate === 1 ? " selected" : ""}>ふつう</option><option value="0.8"${ui.rate === 0.8 ? " selected" : ""}>ゆっくり</option></select>
+    ${ui.voiceDirect ? '<button type="button" class="ghost" data-act="chimeon">チャイムありに戻す</button>' : ""}` : ""}`;
 }
 
 /* 保存 */
@@ -1303,6 +1324,7 @@ document.addEventListener("click", e => {
   if (act === "all") { if (hasScores()) { ui.confirm = "all"; renderSide(); } else generateAll(); }
   if (act === "all-go") generateAll();
   if (act === "speak") speakRound(state.cur);
+  if (act === "chimeon") { ui.voiceDirect = false; saveUi(); flash(""); renderPanel(); }
   if (act === "autospeak") { ui.autoSpeak = !ui.autoSpeak; saveUi(); b.setAttribute("aria-pressed", String(ui.autoSpeak)); }
   if (act === "link") shareLink();
   if (act === "link-save") { ui.confirm = "linksave"; renderShare(); }
