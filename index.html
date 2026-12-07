@@ -85,7 +85,13 @@ body.viewer #setup, body.viewer #homeBtn, body.viewer #shareBtn, body.viewer [da
 .frest .p.num { min-width: 1.4em; text-align: center; }
 .fnav { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; }
 .fnav .ghost { min-height: 46px; font-weight: 700; flex: 1 1 0; white-space: nowrap; padding-inline: 6px; font-size: 14px; }
-.draw .r button { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.draw tbody tr[data-round] { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.fsheet.swapping .p { cursor: pointer; outline: 1px dashed var(--muted); outline-offset: 1px; }
+.fsheet.swapping .p.sel, .fswap .p.sel { outline: 3px solid var(--warn); outline-offset: 1px; }
+.fswap { display: grid; gap: 8px; background: var(--surface); border: 2px solid var(--warn); border-radius: 8px; padding: 10px 14px; font-size: 15px; }
+.fswap p { margin: 0; font-weight: 700; }
+.fswap .others .p { display: inline-block; margin: 2px 6px 2px 0; cursor: pointer; outline: 1px dashed var(--muted); outline-offset: 1px; font-size: 18px; }
+.fnav [aria-pressed="true"] { background: var(--warn); border-color: var(--warn); color: var(--surface); }
 body.viewer .layout, body.viewer.start .layout { grid-template-columns: minmax(0, 1fr); justify-content: stretch; }
 body.viewer main, body.viewer.start main { display: grid; }
 .kit input:disabled { opacity: 1; -webkit-text-fill-color: var(--ink); }
@@ -1121,15 +1127,23 @@ function renderFocus() {
   const last = state.schedule.length - 1, n = r.matches.length;
   // 3面までは横一列、4面は2列、それ以上は3列で、どの面数でも1画面に収める
   const cols = n <= 3 ? n : n === 4 ? 2 : 3;
+  const canSwap = !viewing();
+  if (!canSwap) ui.swapOn = false;
+  // この回に入っていない参加中の人(あとから来た人など)も入れ替え候補にする
+  const inRound = new Set(r.rest.concat(r.matches.flatMap(m => m.a.concat(m.b))));
+  const others = activeIds().filter(id => !inRound.has(id));
   box.innerHTML = `
-    <div class="fsheet" style="--cols: ${cols}">
+    ${ui.swapOn ? `<div class="fswap"><p>${ui.swapPick ? `${esc(nameOf(ui.swapPick))} と入れ替える人を押してください` : "入れ替える2人を順に押してください"}</p>
+      ${others.length ? `<div class="others"><span class="label">この回にいない人</span> ${others.map(highlight).join("")}</div>` : ""}</div>` : ""}
+    <div class="fsheet${ui.swapOn ? " swapping" : ""}" style="--cols: ${cols}">
       <div class="fhead"><h2>第${i + 1}回</h2>${legend()}</div>
       <div class="fgrid">${r.matches.map((m, c) => `<div class="fcell"${(c + 1) % cols === 0 ? ' style="border-right: 0"' : ""}><div class="fcourtname">${courtName(c)}</div>${matchCell(m)}</div>`).join("")}</div>
       ${r.rest.length ? `<div class="frest"><span class="restlabel">休み</span>${restInOrder(r).map(highlight).join("")}</div>` : ""}
     </div>
     <div class="fnav">
       <button type="button" class="ghost" data-focus="${i - 1}"${i === 0 ? " disabled" : ""}>‹ 前の回</button>
-      ${canSpeak ? '<button type="button" class="ghost" data-act="focus-speak">読み上げ</button>' : ""}
+      ${canSpeak && !ui.swapOn ? '<button type="button" class="ghost" data-act="focus-speak">読み上げ</button>' : ""}
+      ${canSwap ? `<button type="button" class="ghost" data-act="swap-toggle" aria-pressed="${!!ui.swapOn}">${ui.swapOn ? "入れ替え終了" : "入れ替え"}</button>` : ""}
       <button type="button" class="ghost" data-act="focus-close">閉じる</button>
       <button type="button" class="ghost" data-focus="${i + 1}"${i === last ? " disabled" : ""}>次の回 ›</button>
     </div>`;
@@ -1232,7 +1246,7 @@ function genderClass(id) {
 }
 const isNumberOnly = id => { const p = state.players.find(x => x.id === id); return !p || !clip(p.name); };
 const restInOrder = r => r.rest.slice().sort((x, y) => noOf(x) - noOf(y));
-function highlight(id) { const t = esc(nameOf(id)); return `<span class="p${genderClass(id)}${isNumberOnly(id) ? " num" : ""}">${id === ui.who ? `<mark>${t}</mark>` : t}</span>`; }
+function highlight(id) { const t = esc(nameOf(id)); return `<span class="p${genderClass(id)}${isNumberOnly(id) ? " num" : ""}${ui.swapPick === id ? " sel" : ""}" data-pid="${esc(id)}">${id === ui.who ? `<mark>${t}</mark>` : t}</span>`; }
 function teamCell(team, win) {
   return `<span class="t${win ? " w" : ""}${team.every(isNumberOnly) ? " row" : ""}">${ordered(team).map(highlight).join("")}</span>`;
 }
@@ -1271,19 +1285,18 @@ function renderDraw() {
     <div class="tools">
       <select id="who" aria-label="探す人を選ぶ"><option value="">自分の試合を探す</option>${state.players.map(p => `<option value="${esc(p.id)}"${ui.who === p.id ? " selected" : ""}>${esc(nameOf(p.id))}</option>`).join("")}</select>
       ${voiceControls(true)}
-      ${inClaude ? "" : '<button type="button" class="ghost" data-act="link">共有リンクを作る</button>'}
       <button type="button" class="ghost" data-act="copy">テキストをコピー</button>
     </div>
     <div id="copyslot"></div>
     <div class="tablewrap drawwrap"><table class="draw" style="--n: ${courts}; --d: ${Math.min(courts, 3)}">
       <thead><tr><th class="r">回</th>${Array.from({ length: courts }, (_, c) => `<th>${courtName(c)}</th>`).join("")}</tr></thead>
-      <tbody>${reached ? `<tr><td class="foldrow" colspan="${courts + 1}"><button type="button" data-act="fold" aria-expanded="${!!ui.showDone}">${ui.showDone ? "済んだ試合を畳む" : `済んだ試合を表示(${reached}回分)`}</button></td></tr>` : ""}${state.schedule.map((r, i) => i < reached && !ui.showDone && i !== state.cur ? "" : `<tr class="${i === state.cur ? "cur" : ""}">
+      <tbody>${reached ? `<tr><td class="foldrow" colspan="${courts + 1}"><button type="button" data-act="fold" aria-expanded="${!!ui.showDone}">${ui.showDone ? "済んだ試合を畳む" : `済んだ試合を表示(${reached}回分)`}</button></td></tr>` : ""}${state.schedule.map((r, i) => i < reached && !ui.showDone && i !== state.cur ? "" : `<tr class="${i === state.cur ? "cur" : ""}" data-round="${i}">
         <th class="r${i < reached ? " done" : ""}" scope="row"${r.rest.length ? ' rowspan="2"' : ""}><button type="button" data-open="${i}" aria-label="第${i + 1}回(長押しで1画面表示)">${i + 1}</button></th>
         ${Array.from({ length: courts }, (_, c) => `<td${i < reached ? ' class="done"' : ""}>${r.matches[c] ? matchCell(r.matches[c]) : ""}</td>`).join("")}
-      </tr>${r.rest.length ? `<tr><td class="rest${i < reached ? " done" : ""}" colspan="${courts}"><span class="restlabel">休み</span>${restInOrder(r).map(highlight).join("")}</td></tr>` : ""}`).join("")}</tbody>
+      </tr>${r.rest.length ? `<tr data-round="${i}"><td class="rest${i < reached ? " done" : ""}" colspan="${courts}"><span class="restlabel">休み</span>${restInOrder(r).map(highlight).join("")}</td></tr>` : ""}`).join("")}</tbody>
     </table></div>
     <button type="button" class="primary more10" data-act="add10"${state.schedule.length >= MAX_ROUNDS ? " disabled" : ""}>次の10試合を作る</button>
-    <p class="foot">回の番号を長押しすると、その回をコートと休みまで1画面で表示します。スクリーンショットで共有するときに使えます。</p>`;
+    <p class="foot">回の行を長押しすると、その回をコートと休みまで1画面で表示します。スクリーンショットでの共有や、プレイヤーの入れ替えに使えます。</p>`;
 }
 // チームの面を押すと、そのチームの勝ちとして記録できる
 function sideHtml(team, win, side, locked) {
@@ -1344,17 +1357,19 @@ document.addEventListener("keydown", e => {
   const el = e.target.closest && e.target.closest("[data-winside]");
   if (el && state && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); tapWinner(el); }
 });
-// 乱数表の回の番号を長押しすると、その回を1画面で開く(普通に押したときはコートタブへ)
+// 乱数表の回の行(番号・コート・休みのどこでも)を長押しすると、その回を1画面で開く
 let pressTimer = null, pressAt = null, longPressed = false;
+const roundRow = target => target.closest && target.closest(".draw tr[data-round]");
 document.addEventListener("pointerdown", e => {
-  const b = e.target.closest && e.target.closest(".draw .r button");
-  if (!b || !state) return;
+  const row = roundRow(e.target);
+  if (!row || !state) return;
   longPressed = false;
   pressAt = [e.clientX, e.clientY];
   clearTimeout(pressTimer);
   pressTimer = setTimeout(() => {
     longPressed = true;
-    ui.focus = +b.dataset.open;
+    ui.focus = +row.dataset.round;
+    ui.swapOn = false; ui.swapPick = null;
     renderFocus();
     if (navigator.vibrate) { try { navigator.vibrate(15); } catch {} }
   }, 500);
@@ -1363,13 +1378,31 @@ document.addEventListener("pointermove", e => {
   if (pressTimer && pressAt && Math.hypot(e.clientX - pressAt[0], e.clientY - pressAt[1]) > 10) { clearTimeout(pressTimer); pressTimer = null; }
 });
 ["pointerup", "pointercancel"].forEach(type => document.addEventListener(type, () => { clearTimeout(pressTimer); pressTimer = null; }));
-document.addEventListener("contextmenu", e => { if (e.target.closest && e.target.closest(".draw .r button")) e.preventDefault(); });
+document.addEventListener("contextmenu", e => { if (roundRow(e.target)) e.preventDefault(); });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && ui.focus != null) { ui.focus = null; renderFocus(); } });
+// 1画面表示での入れ替え。1人目を選び、2人目を押すとその回の中で入れ替わる
+function swapPlayers(i, x, y) {
+  const r = state.schedule[i], rep = id => id === x ? y : id === y ? x : id;
+  r.matches.forEach(m => { m.a = m.a.map(rep); m.b = m.b.map(rep); });
+  r.rest = r.rest.map(rep);
+  touch();
+  setStatus(`第${i + 1}回の ${nameOf(x)} と ${nameOf(y)} を入れ替えました`);
+}
 document.addEventListener("click", e => {
-  if (longPressed && e.target.closest(".draw .r button")) { longPressed = false; e.preventDefault(); return; }
+  if (longPressed && roundRow(e.target)) { longPressed = false; e.preventDefault(); return; }
+  const pick = ui.swapOn && e.target.closest("#focus [data-pid]");
+  if (pick && state) {
+    const id = pick.dataset.pid;
+    if (!ui.swapPick) ui.swapPick = id;
+    else if (ui.swapPick === id) ui.swapPick = null;
+    else { swapPlayers(ui.focus, ui.swapPick, id); ui.swapPick = null; renderPanel(); }
+    renderFocus();
+    return;
+  }
+  if (e.target.closest('[data-act="swap-toggle"]') && state) { ui.swapOn = !ui.swapOn; ui.swapPick = null; renderFocus(); return; }
   if (e.target.closest('[data-act="local"]')) { useOwnCopy(); return; }
   const fb = e.target.closest("[data-focus]");
-  if (fb && state) { ui.focus = +fb.dataset.focus; renderFocus(); return; }
+  if (fb && state) { ui.focus = +fb.dataset.focus; ui.swapPick = null; renderFocus(); return; }
   if (e.target.closest('[data-act="focus-speak"]') && state) { speakRound(ui.focus); return; }
   const winEl = e.target.closest("[data-winside]");
   if (winEl && state) { tapWinner(winEl); return; }
@@ -1439,7 +1472,7 @@ document.addEventListener("click", e => {
   if (act === "cancel") { ui.confirm = null; renderSide(); renderPanel(); renderShare(); }
   if (act === "addround") addRound();
   if (act === "add10") addRound(BATCH);
-  if (act === "focus-close") { ui.focus = null; renderFocus(); }
+  if (act === "focus-close") { ui.focus = null; ui.swapOn = false; ui.swapPick = null; renderFocus(); }
   if (act === "from") {
     if (state.schedule.slice(state.cur).some(x => x.matches.some(m => m.sa != null || m.sb != null))) { ui.confirm = "from"; renderSide(); }
     else regenerateFrom(state.cur);
