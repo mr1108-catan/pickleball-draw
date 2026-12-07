@@ -1295,8 +1295,7 @@ function renderDraw() {
         ${Array.from({ length: courts }, (_, c) => `<td${i < reached ? ' class="done"' : ""}>${r.matches[c] ? matchCell(r.matches[c]) : ""}</td>`).join("")}
       </tr>${r.rest.length ? `<tr data-round="${i}"><td class="rest${i < reached ? " done" : ""}" colspan="${courts}"><span class="restlabel">休み</span>${restInOrder(r).map(highlight).join("")}</td></tr>` : ""}`).join("")}</tbody>
     </table></div>
-    <button type="button" class="primary more10" data-act="add10"${state.schedule.length >= MAX_ROUNDS ? " disabled" : ""}>次の10試合を作る</button>
-    <p class="foot">回の行を長押しすると、その回をコートと休みまで1画面で表示します。スクリーンショットでの共有や、プレイヤーの入れ替えに使えます。</p>`;
+    <button type="button" class="primary more10" data-act="add10"${state.schedule.length >= MAX_ROUNDS ? " disabled" : ""}>次の10試合を作る</button>`;
 }
 // チームの面を押すと、そのチームの勝ちとして記録できる
 function sideHtml(team, win, side, locked) {
