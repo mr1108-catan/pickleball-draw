@@ -59,7 +59,29 @@ body.own #shareBtn { display: none; }
 .sharepanel ol { padding-left: 1.4em; }
 .sharepanel .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .sharepanel .primary { width: auto; padding: 9px 14px; font-size: 15px; }
-body.viewer #setup, body.viewer #homeBtn, body.viewer #shareBtn, body.viewer [data-act="addround"], body.viewer [data-act="link"] { display: none; }
+body.viewer #setup, body.viewer #homeBtn, body.viewer #shareBtn, body.viewer [data-act="addround"], body.viewer [data-act="add10"], body.viewer [data-act="link"] { display: none; }
+.more10 { justify-self: center; width: min(100%, 420px); }
+/* 長押しで開く、1回分を大きく見せる画面 */
+#focus { position: fixed; inset: 0; z-index: 50; overflow-y: auto; background: var(--bg); display: flex; flex-direction: column; gap: 12px;
+  padding-top: max(12px, env(safe-area-inset-top, 0px)); padding-bottom: max(16px, env(safe-area-inset-bottom, 0px));
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+#focus[hidden] { display: none; }
+.fhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fhead h2 { margin: 0; font-family: var(--display); font-weight: 400; font-size: clamp(28px, 8vw, 44px); }
+.fhead .ghost { min-height: 44px; font-weight: 700; }
+.fcourts { flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; align-content: start; }
+.fcourt { background: var(--court); color: var(--on-court); border: 6px solid var(--court-out); border-radius: 8px; padding: 12px; display: grid; gap: 6px; text-align: center; }
+.fcourt h3 { margin: 0; font-size: 16px; font-weight: 700; opacity: .85; }
+.fteam { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px 12px; font-size: clamp(24px, 7.5vw, 40px); font-weight: 700; line-height: 1.25; }
+.fteam .p { white-space: nowrap; }
+.fteam .num { font-size: 1.1em; }
+.fvs { font-family: var(--num); font-size: 18px; color: var(--ball); font-weight: 700; }
+.fscore { font-family: var(--num); font-size: 22px; font-weight: 700; color: var(--ball); }
+.frest { background: var(--tint); border-radius: 8px; padding: 10px 12px; font-size: 18px; }
+.frest .p { display: inline-block; margin: 2px 10px 2px 0; }
+.fnav { display: flex; gap: 8px; justify-content: space-between; flex-wrap: wrap; }
+.fnav .ghost { min-height: 48px; font-weight: 700; flex: 1; }
+.draw .r button { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 body.viewer .layout, body.viewer.start .layout { grid-template-columns: minmax(0, 1fr); justify-content: stretch; }
 body.viewer main, body.viewer.start main { display: grid; }
 .kit input:disabled { opacity: 1; -webkit-text-fill-color: var(--ink); }
@@ -269,6 +291,7 @@ mark { background: var(--ball); color: var(--on-ball); border-radius: 3px; paddi
     </main>
   </div>
 </div>
+<div id="focus" role="dialog" aria-modal="true" aria-label="この回を大きく表示" hidden></div>
 
 <script>
 /*ENGINE*/
@@ -541,7 +564,7 @@ const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } ca
 let state = null;
 const ui = Object.assign({ tab: "draw", who: "", autoSpeak: false, rate: 1 }, lsGet("pb-ui") || {});
 ui.confirm = null;
-const MAX_ROUNDS = 100;
+const MAX_ROUNDS = 100, BATCH = 10;
 const LEVEL_NOTES = ["今回が初めて", "10回未満程度", "セルフジャッジができる", "ゲームのセオリーがわかる", "コーチ級"];
 // 閲覧モードは、編集権限がない人か、主催者が閲覧画面を確認しているときに使う
 let readOnly = false, remoteCur = null, ownMode = false, stopSync = [];
@@ -952,7 +975,9 @@ function cannotBuild() {
 function generateAll() {
   const ids = activeIds();
   if (cannotBuild()) return;
-  state.schedule = makeRounds([], ids, state.courts, size(), state.rounds, 400, cfgOf());
+  // 試合数は選ばず、まず10試合を作る。続きは乱数表の下のボタンで10試合ずつ足す
+  state.rounds = BATCH;
+  state.schedule = makeRounds([], ids, state.courts, size(), BATCH, 400, cfgOf());
   state.cur = 0; state.sig = sigOf(state); ui.confirm = null; flash("");
   touch(); renderAll(); pruneScores();
 }
@@ -965,13 +990,17 @@ function regenerateFrom(r) {
   flash(""); touch(); renderAll(); pruneScores();
   setStatus(`第${r + 1}回から組み直しました`);
 }
-function addRound() {
+function addRound(count = 1) {
   const ids = activeIds();
   if (cannotBuild()) return;
-  state.schedule = state.schedule.concat(makeRounds(state.schedule, ids, state.courts, size(), 1, 200, cfgOf()));
+  if (state.schedule.length + count > MAX_ROUNDS) { flash(`試合は${MAX_ROUNDS}回までです。`); return; }
+  const from = state.schedule.length + 1;
+  const y = window.scrollY;
+  state.schedule = state.schedule.concat(makeRounds(state.schedule, ids, state.courts, size(), count, 200 + 40 * count, cfgOf()));
   state.rounds = state.schedule.length; state.sig = sigOf(state);
   flash(""); touch(); renderAll();
-  setStatus(`第${state.rounds}回を追加しました`);
+  window.scrollTo(0, y);
+  setStatus(count === 1 ? `第${state.rounds}回を追加しました` : `第${from}〜${state.rounds}回を追加しました`);
 }
 function addPlayer(name) {
   let n = 1;
@@ -1072,7 +1101,30 @@ function renderShare() {
     <div class="actions"><button type="button" class="primary" data-act="share-preview">共有した人の画面を確認</button><button type="button" class="ghost" data-act="share">閉じる</button></div>
   </div>`;
 }
+function renderFocus() {
+  const box = $("focus"), i = ui.focus, r = i == null || !state ? null : state.schedule[i];
+  if (!r) {
+    if (!box.hidden) { box.hidden = true; box.innerHTML = ""; document.body.style.overflow = ""; }
+    if (i != null) ui.focus = null;
+    return;
+  }
+  const last = state.schedule.length - 1;
+  box.innerHTML = `
+    <div class="fhead"><h2>第${i + 1}回</h2><span>${voiceControls(false).replace('data-act="speak"', 'data-act="focus-speak"')}</span><button type="button" class="ghost" data-act="focus-close">閉じる</button></div>
+    <div class="fcourts">${r.matches.map((m, c) => {
+      const w = winnerOf(m);
+      return `<section class="fcourt"><h3>${courtName(c)}</h3>
+        <div class="fteam">${m.a.map(highlight).join("")}</div>
+        <div class="fvs">${hasPoints(m) ? `<span class="fscore">${m.sa} – ${m.sb}</span>` : w ? (w === "a" ? "▲ 勝ち" : "勝ち ▼") : "対"}</div>
+        <div class="fteam">${m.b.map(highlight).join("")}</div></section>`;
+    }).join("")}</div>
+    ${r.rest.length ? `<div class="frest"><span class="label">休み</span> ${restInOrder(r).map(highlight).join("")}</div>` : ""}
+    <div class="fnav"><button type="button" class="ghost" data-focus="${i - 1}"${i === 0 ? " disabled" : ""}>‹ 前の回</button><button type="button" class="ghost" data-focus="${i + 1}"${i === last ? " disabled" : ""}>次の回 ›</button></div>`;
+  box.hidden = false;
+  document.body.style.overflow = "hidden";
+}
 function renderAll() {
+  renderFocus();
   const start = !state.schedule.length;
   document.body.classList.toggle("start", start);
   document.body.classList.toggle("viewer", viewing());
@@ -1112,9 +1164,6 @@ function renderSide(soft) {
     <details class="more" data-open="moreOpen"${ui.moreOpen ? " open" : ""}><summary>その他の設定</summary><div>
       <div class="field"><span class="label">形式</span>
         <div class="seg"><button type="button" data-format="d" aria-pressed="${state.format === "d"}">ダブルス</button><button type="button" data-format="s" aria-pressed="${state.format === "s"}">シングルス</button></div></div>
-      ${state.schedule.length ? "" : `<div class="nums">
-        ${stepper("rounds", "試合数(回)", `<input type="number" id="roundsInput" inputmode="numeric" min="1" max="${MAX_ROUNDS}" value="${state.rounds}" aria-label="試合数">`)}
-      </div>`}
       <div class="field"><span class="label">レベル別の調整</span>
         <div class="seg"><button type="button" data-levelmode="off" aria-pressed="${!state.levelOn}">なし</button><button type="button" data-levelmode="on" aria-pressed="${!!state.levelOn}">あり</button></div></div>
       ${state.levelOn ? `<p class="plan">対戦する2チームの合計レベルが近くなるように組みます。未入力の人はLv.3として扱います。</p>
@@ -1211,7 +1260,6 @@ function renderDraw() {
       ${voiceControls(true)}
       ${inClaude ? "" : '<button type="button" class="ghost" data-act="link">共有リンクを作る</button>'}
       <button type="button" class="ghost" data-act="copy">テキストをコピー</button>
-      <button type="button" class="ghost" data-act="addround">試合を追加</button>
     </div>
     <div id="copyslot"></div>
     <div class="tablewrap drawwrap"><table class="draw" style="--n: ${courts}; --d: ${Math.min(courts, 3)}">
@@ -1220,7 +1268,9 @@ function renderDraw() {
         <th class="r${i < reached ? " done" : ""}" scope="row"${r.rest.length ? ' rowspan="2"' : ""}><button type="button" data-open="${i}" aria-label="第${i + 1}回のコートを開く">${i + 1}</button></th>
         ${Array.from({ length: courts }, (_, c) => `<td${i < reached ? ' class="done"' : ""}>${r.matches[c] ? matchCell(r.matches[c]) : ""}</td>`).join("")}
       </tr>${r.rest.length ? `<tr><td class="rest${i < reached ? " done" : ""}" colspan="${courts}"><span class="restlabel">休み</span>${restInOrder(r).map(highlight).join("")}</td></tr>` : ""}`).join("")}</tbody>
-    </table></div>`;
+    </table></div>
+    <button type="button" class="primary more10" data-act="add10"${state.schedule.length >= MAX_ROUNDS ? " disabled" : ""}>次の10試合を作る</button>
+    <p class="foot">回の番号を長押しすると、その回を1画面で大きく表示します。</p>`;
 }
 // チームの面を押すと、そのチームの勝ちとして記録できる
 function sideHtml(team, win, side, locked) {
@@ -1281,8 +1331,33 @@ document.addEventListener("keydown", e => {
   const el = e.target.closest && e.target.closest("[data-winside]");
   if (el && state && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); tapWinner(el); }
 });
+// 乱数表の回の番号を長押しすると、その回を1画面で開く(普通に押したときはコートタブへ)
+let pressTimer = null, pressAt = null, longPressed = false;
+document.addEventListener("pointerdown", e => {
+  const b = e.target.closest && e.target.closest(".draw .r button");
+  if (!b || !state) return;
+  longPressed = false;
+  pressAt = [e.clientX, e.clientY];
+  clearTimeout(pressTimer);
+  pressTimer = setTimeout(() => {
+    longPressed = true;
+    ui.focus = +b.dataset.open;
+    renderFocus();
+    if (navigator.vibrate) { try { navigator.vibrate(15); } catch {} }
+  }, 500);
+});
+document.addEventListener("pointermove", e => {
+  if (pressTimer && pressAt && Math.hypot(e.clientX - pressAt[0], e.clientY - pressAt[1]) > 10) { clearTimeout(pressTimer); pressTimer = null; }
+});
+["pointerup", "pointercancel"].forEach(type => document.addEventListener(type, () => { clearTimeout(pressTimer); pressTimer = null; }));
+document.addEventListener("contextmenu", e => { if (e.target.closest && e.target.closest(".draw .r button")) e.preventDefault(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && ui.focus != null) { ui.focus = null; renderFocus(); } });
 document.addEventListener("click", e => {
+  if (longPressed && e.target.closest(".draw .r button")) { longPressed = false; e.preventDefault(); return; }
   if (e.target.closest('[data-act="local"]')) { useOwnCopy(); return; }
+  const fb = e.target.closest("[data-focus]");
+  if (fb && state) { ui.focus = +fb.dataset.focus; renderFocus(); return; }
+  if (e.target.closest('[data-act="focus-speak"]') && state) { speakRound(ui.focus); return; }
   const winEl = e.target.closest("[data-winside]");
   if (winEl && state) { tapWinner(winEl); return; }
   if (!state) return;
@@ -1351,6 +1426,8 @@ document.addEventListener("click", e => {
   if (act === "names-go") { state.players.forEach(p => { p.name = ""; }); ui.confirm = null; touch(); renderSide(); renderPanel(); }
   if (act === "cancel") { ui.confirm = null; renderSide(); renderPanel(); renderShare(); }
   if (act === "addround") addRound();
+  if (act === "add10") addRound(BATCH);
+  if (act === "focus-close") { ui.focus = null; renderFocus(); }
   if (act === "from") {
     if (state.schedule.slice(state.cur).some(x => x.matches.some(m => m.sa != null || m.sb != null))) { ui.confirm = "from"; renderSide(); }
     else regenerateFrom(state.cur);
