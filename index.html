@@ -325,6 +325,9 @@ function commitRound(s, rd, r) {
     const kind = s.cfg && matchKind(s.cfg, m.a.concat(m.b));
     if (kind === "mixed") m.a.concat(m.b).forEach(id => bump(s.mixedG, id));
     if (kind === "same") m.a.concat(m.b).forEach(id => bump(s.sameG, id));
+    // どちらも: 次のコートの種類を決めるため、最後に組んだ試合の種類を覚える
+    const type = s.cfg && s.cfg.mode === "both" && typeOfMatch(s.cfg, m.a.concat(m.b));
+    if (type) s.lastType = type;
   }
   rd.rest.forEach(id => s.lastRest.set(id, r));
   s.round = r + 1;
@@ -378,14 +381,8 @@ function matchKind(cfg, g) {
 const SAME_MODES = ["same", "women", "men"];
 function mixCost(cfg, g, s) {
   if (g.length !== 4 || cfg.mode === "none") return 0;
-  if (cfg.mode === "both") {
-    // どちらも: 男女ペア同士と同性4人を同じくらいずつ。各自が少ない方の試合を選ぶ
-    const kind = matchKind(cfg, g);
-    if (!kind) return 0;
-    if (kind === "odd") return 20000;
-    const tilt = g.reduce((sum, id) => sum + ((s.mixedG.get(id) || 0) - (s.sameG.get(id) || 0)), 0);
-    return 300 + 60 * (kind === "mixed" ? tilt : -tilt);
-  }
+  // どちらも: 種類は並べた時点で決まっているので、男ペア対女ペアと 3:1 だけを避ける
+  if (cfg.mode === "both") return matchKind(cfg, g) === "odd" ? 20000 : 0;
   if (SAME_MODES.includes(cfg.mode)) {
     // 男女の比率は 4:0 が最優先、次に 2:2。3:1 は最も避ける
     const m = g.filter(id => cfg.gender.get(id) === "m").length;
@@ -431,7 +428,7 @@ function pickRest(s, ids, used, size, rng, avoidRepeat) {
   const take = id => { const g = cfg.gender.get(id); if (g) count[g]++; play.push(id); };
   // 枠を厳守できないときは、試合数の差が2以上開いた人を枠を超えて入れる
   const genderCount = g => ids.filter(id => cfg.gender.get(id) === g).length;
-  const strict = cfg.mode === "only" || (SAME_MODES.includes(cfg.mode) && genderCount("m") >= 4 && genderCount("f") >= 4);
+  const strict = cfg.mode === "only" || cfg.mode === "both" || (SAME_MODES.includes(cfg.mode) && genderCount("m") >= 4 && genderCount("f") >= 4);
   for (const id of order.slice().reverse()) {
     if (play.length === used * size) break;
     const g = cfg.gender.get(id);
@@ -446,7 +443,7 @@ function pickRest(s, ids, used, size, rng, avoidRepeat) {
 // 女子が奇数人で試合に入ると 3:1 の試合ができるので、1人入れ替えて偶数にする
 function evenOutGenders(s, ids, play) {
   const cfg = s.cfg;
-  if (!["same", "women", "men", "pref", "both"].includes(cfg.mode)) return;
+  if (!["same", "women", "men", "pref"].includes(cfg.mode)) return;
   const gender = id => cfg.gender.get(id);
   const inPlay = g => play.filter(id => gender(id) === g);
   const resting = g => ids.filter(id => gender(id) === g && !play.includes(id));
@@ -462,10 +459,45 @@ function evenOutGenders(s, ids, play) {
     .sort((x, y) => played(x.join) - played(y.join));
   if (options.length) play[play.indexOf(options[0].out)] = options[0].join;
 }
+// どちらも: 試合の種類を 男子ダブルス(MD)→女子ダブルス(WD)→ミックス(XD) の順に、コートごと・回ごとに回していく。
+// その種類を組める人数がいないときは、次の種類に飛ばす
+const BOTH_ORDER = ["MD", "WD", "XD"], NEED = { MD: { m: 4, f: 0 }, WD: { m: 0, f: 4 }, XD: { m: 2, f: 2 } };
+function typeOfMatch(cfg, g) {
+  const kind = matchKind(cfg, g);
+  if (kind === "mixed") return "XD";
+  if (kind === "same") return cfg.gender.get(g[0]) === "m" ? "MD" : "WD";
+  return null;
+}
+function bothRoundTypes(s, ids, used) {
+  let m = ids.filter(id => s.cfg.gender.get(id) === "m").length, f = ids.filter(id => s.cfg.gender.get(id) === "f").length;
+  let ptr = s.lastType ? (BOTH_ORDER.indexOf(s.lastType) + 1) % 3 : 0;
+  // 順番は目安。男女で平均試合数が0.5以上開いたら、多く出ている側の同性ダブルスを後回しにして公平さを優先する
+  const avg = g => { const list = ids.filter(id => s.cfg.gender.get(id) === g); return list.reduce((sum, id) => sum + (s.played.get(id) || 0), 0) / (list.length || 1); };
+  const gap = avg("m") - avg("f");
+  const skip = gap >= 0.5 ? "MD" : gap <= -0.5 ? "WD" : null;
+  const types = [];
+  for (let k = 0; k < used; k++) {
+    let chosen = null;
+    for (const strict of [true, false]) {
+      for (let j = 0; j < 3 && !chosen; j++) {
+        const t = BOTH_ORDER[(ptr + j) % 3];
+        if (strict && t === skip) continue;
+        if (NEED[t].m <= m && NEED[t].f <= f) { chosen = t; ptr = (ptr + j + 1) % 3; m -= NEED[t].m; f -= NEED[t].f; }
+      }
+      if (chosen) break;
+    }
+    types.push(chosen);
+  }
+  return types;
+}
 function genderCaps(s, ids, used) {
   const cfg = s.cfg;
-  // どちらも: 同性4人も組めるよう枠は設けず、女子の偶数だけそろえる
-  if (cfg.mode === "both") return { m: 4 * used, f: 4 * used };
+  if (cfg.mode === "both") {
+    // どちらも: この回の各コートの種類を順番どおりに決め、必要な男女の人数を枠にする
+    const types = bothRoundTypes(s, ids, used);
+    s.roundTypes = types;
+    return types.reduce((cap, t) => (t ? { m: cap.m + NEED[t].m, f: cap.f + NEED[t].f } : cap), { m: 0, f: 0 });
+  }
   if (!SAME_MODES.includes(cfg.mode)) return { m: 2 * used, f: 2 * used };
   const group = g => ids.filter(id => cfg.gender.get(id) === g);
   const avg = list => list.reduce((sum, id) => sum + (s.played.get(id) || 0), 0) / (list.length || 1);
@@ -516,18 +548,25 @@ function tryRound(s, ids, courts, size, rng, strict) {
       on.sort((x, y) => (s.cfg.gender.get(x) === first ? 0 : 1) - (s.cfg.gender.get(y) === first ? 0 : 1));
     }
     // ミックス優先は「男女・男女」の組を先に作り、余りを同性4人にした並びから探し始める
-    if (s.cfg && (s.cfg.mode === "pref" || s.cfg.mode === "both") && size === 4 && on.every(id => s.cfg.gender.get(id))) {
+    if (s.cfg && s.cfg.mode === "pref" && size === 4 && on.every(id => s.cfg.gender.get(id))) {
       const men = on.filter(id => s.cfg.gender.get(id) === "m"), women = on.filter(id => s.cfg.gender.get(id) === "f");
-      // どちらも: 男女ペア同士の面数をくじで決め、残りを同性4人にする(数通り比べて偏りの少ない案を選ぶ)
-      let mixed = Math.floor(Math.min(men.length, women.length) / 2);
-      if (s.cfg.mode === "both") {
-        const options = [];
-        for (let k = 0; k <= mixed; k++) if ((men.length - 2 * k) % 4 === 0 && (women.length - 2 * k) % 4 === 0) options.push(k);
-        if (options.length) mixed = options[Math.floor(rng() * options.length)];
-      }
       const seeded = [];
-      for (let k = 0; k < mixed; k++) seeded.push(men.pop(), women.pop(), men.pop(), women.pop());
+      while (men.length >= 2 && women.length >= 2) seeded.push(men.pop(), women.pop(), men.pop(), women.pop());
       on.splice(0, on.length, ...seeded, ...men, ...women);
+    }
+    // どちらも: 決めた順番(男子ダブルス→女子ダブルス→ミックス)どおりに各コートの4人を並べる
+    if (s.cfg && s.cfg.mode === "both" && size === 4) {
+      const pool = { m: on.filter(id => s.cfg.gender.get(id) === "m"), f: on.filter(id => s.cfg.gender.get(id) === "f"), x: on.filter(id => !s.cfg.gender.get(id)) };
+      const take = g => pool[g].pop() || pool.x.pop() || pool[g === "m" ? "f" : "m"].pop();
+      const any = () => pool.x.pop() || pool.m.pop() || pool.f.pop();
+      const seeded = [];
+      for (const t of (s.roundTypes || []).slice(0, Math.floor(on.length / 4))) {
+        if (t === "MD") seeded.push(take("m"), take("m"), take("m"), take("m"));
+        else if (t === "WD") seeded.push(take("f"), take("f"), take("f"), take("f"));
+        else if (t === "XD") seeded.push(take("m"), take("f"), take("m"), take("f"));
+        else seeded.push(any(), any(), any(), any());
+      }
+      on.splice(0, on.length, ...seeded.filter(Boolean), ...pool.m, ...pool.f, ...pool.x);
     }
     rest.push(...off); arr.push(...on);
   }
@@ -538,6 +577,8 @@ function tryRound(s, ids, courts, size, rng, strict) {
   for (let t = 0; t < tries; t++) {
     const i = Math.floor(rng() * arr.length), j = Math.floor(rng() * arr.length);
     if (i === j) continue;
+    // どちらも: 同性同士でだけ入れ替え、各コートの試合の種類(男子・女子・ミックス)を崩さない
+    if (s.cfg && s.cfg.mode === "both" && s.cfg.gender.get(arr[i]) !== s.cfg.gender.get(arr[j])) continue;
     const gi = groupOf(i), gj = groupOf(j);
     const before = cost(gi) + (gi === gj ? 0 : cost(gj));
     [arr[i], arr[j]] = [arr[j], arr[i]];
