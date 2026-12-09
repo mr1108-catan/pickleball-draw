@@ -309,7 +309,7 @@ function courtName(c) { return String.fromCharCode(65 + c) + "コート"; }
 function pairKey(x, y) { return x < y ? x + "|" + y : y + "|" + x; }
 
 function newStats(history, cfg) {
-  const s = { cfg, partner: new Map(), opp: new Map(), played: new Map(), lastRest: new Map(), lastPair: new Map(), round: history.length };
+  const s = { cfg, partner: new Map(), opp: new Map(), played: new Map(), lastRest: new Map(), lastPair: new Map(), mixedG: new Map(), sameG: new Map(), round: history.length };
   history.forEach((rd, r) => commitRound(s, rd, r));
   return s;
 }
@@ -321,6 +321,10 @@ function commitRound(s, rd, r) {
       if (team.length === 2) { const k = pairKey(team[0], team[1]); bump(s.partner, k); s.lastPair.set(k, r); }
     }
     for (const x of m.a) for (const y of m.b) { const k = pairKey(x, y); bump(s.opp, k); s.lastPair.set(k, r); }
+    // 「どちらも」用に、各自が男女ペア同士の試合と同性4人の試合に何回出たかを数える
+    const kind = s.cfg && matchKind(s.cfg, m.a.concat(m.b));
+    if (kind === "mixed") m.a.concat(m.b).forEach(id => bump(s.mixedG, id));
+    if (kind === "same") m.a.concat(m.b).forEach(id => bump(s.sameG, id));
   }
   rd.rest.forEach(id => s.lastRest.set(id, r));
   s.round = r + 1;
@@ -343,7 +347,7 @@ function matchCost(s, g) {
     const k = pairKey(g[0], g[1]), o = s.opp.get(k) || 0;
     c += 40 * o * o + 60 * recent(k);
   }
-  return s.cfg ? c + levelCost(s.cfg, g) + mixCost(s.cfg, g) + levelOneCost(s.cfg, g) : c;
+  return s.cfg ? c + levelCost(s.cfg, g) + mixCost(s.cfg, g, s) + levelOneCost(s.cfg, g) : c;
 }
 // Lv.1のみ固めるときは、Lv.1とそれ以外が同じ試合に入らないようにする
 function levelOneCost(cfg, g) {
@@ -364,9 +368,25 @@ function isMixedTeam(cfg, x, y) {
   const a = cfg.gender.get(x), b = cfg.gender.get(y);
   return !a || !b || a !== b;
 }
-function mixCost(cfg, g) {
+// 4人の試合の種類。男女ペア同士は "mixed"、同性4人は "same"、それ以外(3:1や男ペア対女ペア)は "odd"
+function matchKind(cfg, g) {
+  if (g.length !== 4 || !g.every(id => cfg.gender.get(id))) return null;
+  const f = g.filter(id => cfg.gender.get(id) === "f").length;
+  if (f === 0 || f === 4) return "same";
+  return f === 2 && isMixedTeam(cfg, g[0], g[1]) ? "mixed" : "odd";
+}
+const SAME_MODES = ["same", "women", "men"];
+function mixCost(cfg, g, s) {
   if (g.length !== 4 || cfg.mode === "none") return 0;
-  if (cfg.mode === "women" || cfg.mode === "men") {
+  if (cfg.mode === "both") {
+    // どちらも: 男女ペア同士と同性4人を同じくらいずつ。各自が少ない方の試合を選ぶ
+    const kind = matchKind(cfg, g);
+    if (!kind) return 0;
+    if (kind === "odd") return 20000;
+    const tilt = g.reduce((sum, id) => sum + ((s.mixedG.get(id) || 0) - (s.sameG.get(id) || 0)), 0);
+    return 300 + 60 * (kind === "mixed" ? tilt : -tilt);
+  }
+  if (SAME_MODES.includes(cfg.mode)) {
     // 男女の比率は 4:0 が最優先、次に 2:2。3:1 は最も避ける
     const m = g.filter(id => cfg.gender.get(id) === "m").length;
     const f = g.filter(id => cfg.gender.get(id) === "f").length;
@@ -411,7 +431,7 @@ function pickRest(s, ids, used, size, rng, avoidRepeat) {
   const take = id => { const g = cfg.gender.get(id); if (g) count[g]++; play.push(id); };
   // 枠を厳守できないときは、試合数の差が2以上開いた人を枠を超えて入れる
   const genderCount = g => ids.filter(id => cfg.gender.get(id) === g).length;
-  const strict = cfg.mode === "only" || (cfg.mode !== "pref" && genderCount("m") >= 4 && genderCount("f") >= 4);
+  const strict = cfg.mode === "only" || (SAME_MODES.includes(cfg.mode) && genderCount("m") >= 4 && genderCount("f") >= 4);
   for (const id of order.slice().reverse()) {
     if (play.length === used * size) break;
     const g = cfg.gender.get(id);
@@ -426,7 +446,7 @@ function pickRest(s, ids, used, size, rng, avoidRepeat) {
 // 女子が奇数人で試合に入ると 3:1 の試合ができるので、1人入れ替えて偶数にする
 function evenOutGenders(s, ids, play) {
   const cfg = s.cfg;
-  if (!["women", "men", "pref"].includes(cfg.mode)) return;
+  if (!["same", "women", "men", "pref", "both"].includes(cfg.mode)) return;
   const gender = id => cfg.gender.get(id);
   const inPlay = g => play.filter(id => gender(id) === g);
   const resting = g => ids.filter(id => gender(id) === g && !play.includes(id));
@@ -444,11 +464,14 @@ function evenOutGenders(s, ids, play) {
 }
 function genderCaps(s, ids, used) {
   const cfg = s.cfg;
-  if (cfg.mode !== "women" && cfg.mode !== "men") return { m: 2 * used, f: 2 * used };
-  // 優先する側の試合から面を割り当てる。試合数が2以上先行したら相手側に1面回す
-  const main = cfg.mode === "women" ? "f" : "m", other = main === "f" ? "m" : "f";
+  // どちらも: 同性4人も組めるよう枠は設けず、女子の偶数だけそろえる
+  if (cfg.mode === "both") return { m: 4 * used, f: 4 * used };
+  if (!SAME_MODES.includes(cfg.mode)) return { m: 2 * used, f: 2 * used };
   const group = g => ids.filter(id => cfg.gender.get(id) === g);
   const avg = list => list.reduce((sum, id) => sum + (s.played.get(id) || 0), 0) / (list.length || 1);
+  // 同性優先は、試合数が少ない側の同性4人の試合から面を割り当てる。試合数が2以上先行したら相手側に1面回す
+  const main = cfg.mode === "women" ? "f" : cfg.mode === "men" ? "m" : avg(group("f")) <= avg(group("m")) ? "f" : "m";
+  const other = main === "f" ? "m" : "f";
   const mainIds = group(main), otherIds = group(other);
   const most = Math.min(used, Math.floor(mainIds.length / 4));
   const least = Math.max(0, used - Math.floor(otherIds.length / 4));
@@ -488,15 +511,22 @@ function tryRound(s, ids, courts, size, rng, strict) {
     const off = pickRest(s, part.ids, count, size, rng, strict);
     const on = shuffle(part.ids.filter(id => !off.includes(id)), rng);
     // 女子優先・男子優先は同性でまとまった並びから探し始める
-    if (s.cfg && (s.cfg.mode === "women" || s.cfg.mode === "men") && size === 4) {
-      const first = s.cfg.mode === "women" ? "f" : "m";
+    if (s.cfg && SAME_MODES.includes(s.cfg.mode) && size === 4) {
+      const first = s.cfg.mode === "men" ? "m" : "f";
       on.sort((x, y) => (s.cfg.gender.get(x) === first ? 0 : 1) - (s.cfg.gender.get(y) === first ? 0 : 1));
     }
     // ミックス優先は「男女・男女」の組を先に作り、余りを同性4人にした並びから探し始める
-    if (s.cfg && s.cfg.mode === "pref" && size === 4 && on.every(id => s.cfg.gender.get(id))) {
+    if (s.cfg && (s.cfg.mode === "pref" || s.cfg.mode === "both") && size === 4 && on.every(id => s.cfg.gender.get(id))) {
       const men = on.filter(id => s.cfg.gender.get(id) === "m"), women = on.filter(id => s.cfg.gender.get(id) === "f");
+      // どちらも: 男女ペア同士の面数をくじで決め、残りを同性4人にする(数通り比べて偏りの少ない案を選ぶ)
+      let mixed = Math.floor(Math.min(men.length, women.length) / 2);
+      if (s.cfg.mode === "both") {
+        const options = [];
+        for (let k = 0; k <= mixed; k++) if ((men.length - 2 * k) % 4 === 0 && (women.length - 2 * k) % 4 === 0) options.push(k);
+        if (options.length) mixed = options[Math.floor(rng() * options.length)];
+      }
       const seeded = [];
-      while (men.length >= 2 && women.length >= 2) seeded.push(men.pop(), women.pop(), men.pop(), women.pop());
+      for (let k = 0; k < mixed; k++) seeded.push(men.pop(), women.pop(), men.pop(), women.pop());
       on.splice(0, on.length, ...seeded, ...men, ...women);
     }
     rest.push(...off); arr.push(...on);
@@ -629,12 +659,13 @@ function roundSegments(i) {
     { text: `第${i + 1}回。`, pause: 300 },
     ...matches(),
     ...(r.rest.length ? [{ text: `休みは、${restInOrder(r).map(spokenName).join("、")}です。`, pause: 600 }] : []),
-    { text: "もう一度繰り返します。", pause: 300 },
+    { text: "繰り返します。", pause: 300 },
     ...matches(),
   ];
 }
 let audioCtx = null, speakToken = 0;
-// 「ピンポーン」と2音のチャイムを鳴らす
+// 館内放送のような「ピン・ポン・パン・ポーン」と上がる4音のチャイム。
+// 倍音を重ねた鐘の音にして、屋外でも耳に届きやすくしている
 function playChime() {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return 0;
@@ -642,18 +673,25 @@ function playChime() {
     audioCtx = audioCtx || new AC();
     if (audioCtx.state === "suspended") audioCtx.resume();
     const t0 = audioCtx.currentTime + 0.05;
-    [[659.3, 0], [523.3, 0.55]].forEach(([freq, at]) => {
-      const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
-      osc.type = "sine";
-      osc.frequency.value = freq;
-      gain.gain.setValueAtTime(0.0001, t0 + at);
-      gain.gain.exponentialRampToValueAtTime(0.35, t0 + at + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + at + 1.1);
-      osc.connect(gain).connect(audioCtx.destination);
-      osc.start(t0 + at);
-      osc.stop(t0 + at + 1.2);
+    const master = audioCtx.createGain();
+    master.gain.value = 0.9;
+    master.connect(audioCtx.destination);
+    const notes = [[698.5, 0, 0.9], [880.0, 0.38, 0.9], [1046.5, 0.76, 0.9], [1396.9, 1.14, 1.6]];
+    notes.forEach(([freq, at, len]) => {
+      // 基音と2倍・3倍の倍音を重ねる
+      [[1, 0.5], [2, 0.18], [3, 0.08]].forEach(([mult, vol]) => {
+        const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+        osc.type = mult === 1 ? "triangle" : "sine";
+        osc.frequency.value = freq * mult;
+        gain.gain.setValueAtTime(0.0001, t0 + at);
+        gain.gain.exponentialRampToValueAtTime(vol, t0 + at + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + at + len);
+        osc.connect(gain).connect(master);
+        osc.start(t0 + at);
+        osc.stop(t0 + at + len + 0.05);
+      });
     });
-    return 1500;
+    return 2900;
   } catch { return 0; }
 }
 function speakRound(i) {
@@ -746,7 +784,8 @@ async function flush() {
 function normalize(st) {
   if (st.sample || !st.players.length) return makeDefault();
   if ((st.v || 1) < 3 && !st.schedule.length) st.rounds = 50;
-  st.mix = st.mix === "same" ? "women" : st.mix || "none";
+  // 以前の「女子優先」「男子優先」は「同性優先」にまとめた
+  st.mix = ["women", "men"].includes(st.mix) ? "same" : st.mix || "none";
   if ((st.v || 1) < 6) st.sig = sigOf(st);
   st.v = 6;
   delete st.target;
@@ -1172,7 +1211,7 @@ function renderSide(soft) {
   const focused = document.activeElement && document.activeElement.id;
   const listTop = document.querySelector(".members") ? document.querySelector(".members").scrollTop : 0;
   const countOf = g => state.players.filter(p => p.active && (p.gender || "") === g).length;
-  const mixMode = [["pref", "ミックス優先"], ["only", "ミックスのみ"], ["women", "女子優先"], ["men", "男子優先"]];
+  const mixMode = [["pref", "ミックス優先"], ["only", "ミックスのみ"], ["same", "同性優先"], ["both", "どちらも"]];
   const dirty = state.schedule.length > 0 && state.sig !== sigOf(state);
   const named = state.players.some(p => p.name.trim());
   $("sum").textContent = `設定(${act}人・${state.courts}コート・${state.rounds}回)`;
