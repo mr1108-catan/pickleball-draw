@@ -683,7 +683,7 @@ const teamText = t => ordered(t).map(nameOf).join("・");
 
 function setStatus(t) { $("status").textContent = t; }
 function flash(t) { $("flash").textContent = t || ""; }
-function saveUi() { lsSet("pb-ui", { tab: ui.tab, who: ui.who, autoSpeak: ui.autoSpeak, rate: ui.rate, voiceDirect: !!ui.voiceDirect }); }
+function saveUi() { lsSet("pb-ui", { tab: ui.tab, who: ui.who, autoSpeak: ui.autoSpeak, rate: ui.rate, voiceDirect: !!ui.voiceDirect, voice: ui.voice || "" }); }
 
 /* 読み上げ。ブラウザ内蔵の音声合成を使い、ボタンを押したときだけ話す */
 const canSpeak = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
@@ -705,6 +705,25 @@ function roundSegments(i) {
   ];
 }
 let audioCtx = null, speakToken = 0;
+// 端末に入っている日本語の声。声によって聞こえる大きさが違うので選べるようにする
+const jaVoices = () => canSpeak ? window.speechSynthesis.getVoices().filter(v => /^ja/i.test(v.lang)) : [];
+const chosenVoice = () => { const all = jaVoices(); return all.find(v => v.voiceURI === ui.voice) || all[0]; };
+// 音量は規格の上限(1)。少し高めの声にして、スマホの小さなスピーカーでも通りやすくする
+function tuneVoice(say) {
+  const voice = chosenVoice();
+  say.lang = "ja-JP";
+  say.volume = 1;
+  say.pitch = 1.2;
+  say.rate = ui.rate;
+  if (voice) say.voice = voice;
+}
+function speakSample() {
+  const synth = window.speechSynthesis, say = new SpeechSynthesisUtterance("第1回。Aコート、1番、2番 対 3番、4番。");
+  speakToken++;
+  if (synth.speaking || synth.pending) synth.cancel();
+  tuneVoice(say);
+  synth.speak(say);
+}
 // 館内放送のような「ピン・ポン・パン・ポーン」と上がる4音のチャイム。
 // 倍音を重ねた鐘の音にして、屋外でも耳に届きやすくしている
 function playChime() {
@@ -740,14 +759,11 @@ function speakRound(i) {
   const synth = window.speechSynthesis, token = ++speakToken, segs = roundSegments(i);
   // 話していないときに cancel を呼ぶと、直後の読み上げを捨てるスマホがある
   if (synth.speaking || synth.pending) synth.cancel();
-  const voice = synth.getVoices().find(v => /^ja/i.test(v.lang));
   let idx = 0, started = false;
   const next = () => {
     if (token !== speakToken || idx >= segs.length) return;
     const seg = segs[idx++], say = new SpeechSynthesisUtterance(seg.text);
-    say.lang = "ja-JP";
-    say.rate = ui.rate;
-    if (voice) say.voice = voice;
+    tuneVoice(say);
     say.onstart = () => { started = true; };
     // 終わりの知らせが来ない端末もあるので、文の長さから見積もった時間でも次へ進める
     let done = false;
@@ -783,9 +799,11 @@ function speakRound(i) {
 }
 function voiceControls(withSettings) {
   if (!canSpeak) return "";
+  const voices = jaVoices(), now = chosenVoice();
   return `<button type="button" class="ghost" data-act="speak">読み上げ</button>${withSettings ? `
     <button type="button" class="ghost" data-act="autospeak" aria-pressed="${!!ui.autoSpeak}">次の試合で自動読み上げ</button>
     <select id="voiceRate" aria-label="読み上げの速さ"><option value="1"${ui.rate === 1 ? " selected" : ""}>ふつう</option><option value="0.8"${ui.rate === 0.8 ? " selected" : ""}>ゆっくり</option></select>
+    ${voices.length > 1 ? `<select id="voiceName" aria-label="読み上げの声">${voices.map((v, n) => `<option value="${esc(v.voiceURI)}"${v === now ? " selected" : ""}>声${n + 1}</option>`).join("")}</select>` : ""}
     ${ui.voiceDirect ? '<button type="button" class="ghost" data-act="chimeon">チャイムありに戻す</button>' : ""}` : ""}`;
 }
 
@@ -1606,6 +1624,7 @@ document.addEventListener("change", e => {
   }
   if (t.id === "who") { ui.who = t.value; saveUi(); renderPanel(); }
   if (t.id === "voiceRate") { ui.rate = +t.value; saveUi(); }
+  if (t.id === "voiceName") { ui.voice = t.value; saveUi(); speakSample(); }
 });
 document.addEventListener("keydown", e => {
   if (e.target.id === "newname" && e.key === "Enter" && !e.shiftKey) {
@@ -1622,6 +1641,7 @@ document.addEventListener("toggle", e => {
   if (e.target.dataset && e.target.dataset.open) ui[e.target.dataset.open] = e.target.open;
 }, true);
 
+if (canSpeak && window.speechSynthesis.addEventListener) window.speechSynthesis.addEventListener("voiceschanged", () => { if (!/^(SELECT|INPUT|TEXTAREA)$/.test((document.activeElement || {}).tagName)) renderPanel(); });
 connect();
 </script>
 
